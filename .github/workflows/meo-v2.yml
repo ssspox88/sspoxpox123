@@ -1,0 +1,291 @@
+name: Meo V2
+on:
+  workflow_dispatch:
+    inputs:
+      screen:
+        description: OLED SSD1306
+        type: choice
+        required: true
+        options:
+          - 128x64
+          - 128x32
+permissions:
+  contents: read
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    container: espressif/idf:release-v6.1
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          repository: 78/xiaozhi-esp32
+          ref: v2.6.0
+          persist-credentials: false
+      - name: Apply OLED changes
+        shell: bash
+        run: |
+          set -e
+          source "$IDF_PATH/export.sh"
+          cat > meo.h <<'END_FILE'
+          #pragma once
+          #include <lvgl.h>
+          #include <cstring>
+          #include <cstdint>
+          #include <new>
+          namespace meo {
+          #include "pixels.h"
+          struct Face {
+           lv_obj_t *obj;
+           lv_timer_t *timer=nullptr;
+           unsigned expression=0, tick=0;
+           bool wide=false;
+          };
+          inline unsigned lookup(const char* name){
+           static const char* const keys[][6]={
+           {"neutral","robot_2"},{"happy","smiling","relaxed","cool","confident"},
+           {"laughing","funny","lol"},{"loving","kissy","love","embarrassed"},
+           {"surprised","shocked","scared"},{"sad","disappointed"},{"crying","cry"},
+           {"angry","disgusted"},{"sleepy","sleeping","tired"},{"winking","silly","delicious"},
+           {"confused","thinking","pensive","flushed"},{"meo_listening"}};
+           if(name) for(unsigned i=0;i<12;i++) for(auto key:keys[i]) if(key && !std::strcmp(key,name))return i;
+           return 0;
+          }
+          inline void paint(lv_event_t *ev){
+           auto *f=static_cast<Face*>(lv_event_get_user_data(ev));
+           lv_area_t box;
+           lv_obj_get_coords(f->obj,&box);
+           int scale=f->wide?2:1;
+           int x0=box.x1+(lv_area_get_width(&box)-32*scale)/2;
+           int y0=box.y1+(lv_area_get_height(&box)-22*scale)/2;
+           auto *layer=lv_event_get_layer(ev);
+           lv_draw_rect_dsc_t pen;
+           lv_draw_rect_dsc_init(&pen);
+           pen.bg_opa=LV_OPA_COVER;
+           pen.bg_color=lv_color_black();
+           lv_draw_rect(layer,&pen,&box);
+           pen.bg_color=lv_color_white();
+           const auto& rows=pixels[(f->tick==0 && f->expression==0)?12:f->expression];
+           for(int y=0;y<22;++y){
+            int x=0;
+            while(x<32){
+             if(!(rows[y]&(1u<<x))){++x;continue;}
+             int a=x;
+             while(x<32 && (rows[y]&(1u<<x)))++x;
+             lv_area_t r={x0+a*scale,y0+y*scale,x0+x*scale-1,y0+(y+1)*scale-1};
+             lv_draw_rect(layer,&pen,&r);
+            }
+           }
+          }
+          inline void resize(Face* f,bool wide){
+           if(!f)return;
+           f->wide=wide;
+           auto *parent=lv_obj_get_parent(f->obj);
+           lv_obj_set_size(parent,wide?64:32,wide?44:32);
+           lv_obj_set_size(f->obj,wide?64:32,wide?44:32);
+           lv_obj_center(f->obj);
+           lv_obj_invalidate(f->obj);
+          }
+          inline Face *attach(lv_obj_t *obj,bool wide){
+           Face *f=new(std::nothrow) Face{obj};
+           if(!f)return nullptr;
+           lv_label_set_text(obj,"");
+           lv_obj_set_style_pad_all(obj,0,0);
+           resize(f,wide);
+           lv_obj_add_event_cb(obj,paint,LV_EVENT_DRAW_POST,f);
+           f->tick=1;
+           f->timer=lv_timer_create([](lv_timer_t* tm){
+            auto* face=static_cast<Face*>(lv_timer_get_user_data(tm));
+            face->tick=(face->tick+1)%30;
+            if(face->expression==0 && face->tick<2)lv_obj_invalidate(face->obj);
+           },120,f);
+           lv_obj_add_event_cb(obj,[](lv_event_t *ev){
+            auto* face=static_cast<Face*>(lv_event_get_user_data(ev));
+            if(face->timer)lv_timer_delete(face->timer);
+            delete face;
+           },LV_EVENT_DELETE,f);
+           return f;
+          }
+          }
+          END_FILE
+          cat > pixels.h <<'END_FILE'
+          static constexpr uint32_t pixels[13][22]={
+          {0x0u,0x20000004u,0x3800001cu,0x26000064u,0x218ff984u,0x40700602u,0x40000002u,0x40000002u,0x40000002u,0x0u,0x1c00380u,0x3a00740u,0x3e007c0u,0x3e007c0u,0x3e007c0u,0x1c00380u,0x91000u,0xaa000u,0x66000u,0x0u,0x0u,0x0u},
+          {0x0u,0x20000004u,0x3800001cu,0x26000064u,0x218ff984u,0x40700602u,0x40000002u,0x40000002u,0x40000002u,0x1400280u,0x3e007c0u,0x7700ee0u,0xe381c70u,0x4100820u,0x0u,0x0u,0x28091050u,0x140aa028u,0x66000u,0x0u,0x0u,0x0u},
+          {0x0u,0x20000004u,0x3800001cu,0x26000064u,0x218ff984u,0x40700602u,0x40000002u,0x40000002u,0x40000002u,0x1400280u,0x3e007c0u,0x7700ee0u,0xe381c70u,0x4100820u,0x0u,0xff000u,0xff000u,0x7e000u,0x7e000u,0x3c000u,0x3c000u,0x0u},
+          {0x0u,0x20000004u,0x3800001cu,0x26000064u,0x218ff984u,0x40700602u,0x40000002u,0x40000002u,0x42200442u,0xf781ef0u,0xff81ff0u,0xff81ff0u,0x7f00fe0u,0x3e007c0u,0x1c00380u,0x800100u,0x28091050u,0x140aa028u,0x66000u,0x0u,0x0u,0x0u},
+          {0x0u,0x20000004u,0x3800001cu,0x26000064u,0x218ff984u,0x40700602u,0x40000002u,0x40000002u,0x41c00382u,0x3a00740u,0x3e007c0u,0x3e007c0u,0x3e007c0u,0x3e007c0u,0x3e007c0u,0x1c18380u,0x24000u,0x24000u,0x24000u,0x18000u,0x0u,0x0u},
+          {0x0u,0x20000004u,0x3800001cu,0x26000064u,0x218ff984u,0x40700602u,0x40000002u,0x40300c02u,0x41c00382u,0x6000060u,0x1c00380u,0x3a00740u,0x3e007c0u,0x3e007c0u,0x3e007c0u,0x1c00380u,0x0u,0x18000u,0x24000u,0x42000u,0x0u,0x0u},
+          {0x0u,0x20000004u,0x3800001cu,0x26000064u,0x218ff984u,0x40700602u,0x40000002u,0x40300c02u,0x41c00382u,0x6000060u,0x1c00380u,0x3a00740u,0x3e007c0u,0x3e007c0u,0x3e007c0u,0x1c00380u,0xc00180u,0xc18180u,0xc24180u,0xc42180u,0x0u,0x0u},
+          {0x0u,0x20000004u,0x3800001cu,0x26000064u,0x218ff984u,0x40700602u,0x40000002u,0x40000002u,0x44000022u,0x70000e0u,0x7c003e0u,0x3f00fc0u,0x3f00fc0u,0x3e007c0u,0x3e007c0u,0x0u,0x0u,0x18000u,0x24000u,0x42000u,0x0u,0x0u},
+          {0x0u,0x20000004u,0x3800001cu,0x26000064u,0x218ff984u,0x40700602u,0x40000002u,0x40000002u,0x40000002u,0x0u,0x0u,0x0u,0x7f00fe0u,0x7f00fe0u,0x0u,0x0u,0x91000u,0xaa000u,0x66000u,0x0u,0x0u,0x0u},
+          {0x0u,0x20000004u,0x3800001cu,0x26000064u,0x218ff984u,0x40700602u,0x40000002u,0x40000002u,0x40000002u,0x280u,0x1c007c0u,0x3a00ee0u,0x3e01c70u,0x3e00820u,0x3e00000u,0x1c00000u,0x28091050u,0x140aa028u,0x66000u,0x0u,0x0u,0x0u},
+          {0x0u,0x20000004u,0x3800001cu,0x26000064u,0x218ff984u,0x40700602u,0x40000002u,0x40300c02u,0x41c00382u,0x6000060u,0x1c00380u,0x3a00740u,0x3e007c0u,0x3e007c0u,0x3e007c0u,0x1c18380u,0x24000u,0x24000u,0x24000u,0x18000u,0x0u,0x0u},
+          {0x0u,0x20000004u,0x3800001cu,0x26000064u,0x218ff984u,0x40700602u,0x40000002u,0x40000002u,0x41c00382u,0x3a00740u,0x83e007c1u,0x83e007c1u,0x83e007c1u,0x83e007c1u,0x83e007c1u,0x1c00380u,0x91000u,0xaa000u,0x66000u,0x0u,0x0u,0x0u},
+          {0x0u,0x20000004u,0x3800001cu,0x26000064u,0x218ff984u,0x40700602u,0x40000002u,0x40000002u,0x40000002u,0x0u,0x0u,0x0u,0x7f00fe0u,0x7f00fe0u,0x0u,0x0u,0x91000u,0xaa000u,0x66000u,0x0u,0x0u,0x0u}};
+          END_FILE
+          cat > motion.h <<'END_FILE'
+          #pragma once
+          #include <mutex>
+          #include "driver/gpio.h"
+          #include "esp_timer.h"
+
+          namespace meorobot {
+          inline constexpr gpio_num_t pins[]={GPIO_NUM_9,GPIO_NUM_10,GPIO_NUM_11,GPIO_NUM_12};
+          inline std::mutex guard;
+          inline bool online=false, ready=false;
+          inline int cmd=0, last=0;
+          inline int64_t start=0, allow=0;
+          inline void drive(int mask){
+              if(last==mask) return;
+              for(auto p:pins) gpio_set_level(p,0);
+              for(int i=0;i<4;i++) if(mask&(1<<i)) gpio_set_level(pins[i],1);
+              last=mask;
+          }
+          inline void halt(){
+              drive(0);
+              cmd=0;
+              allow=esp_timer_get_time()+250000;
+          }
+          inline void network(bool up){
+              std::lock_guard lock(guard);
+              online=up;
+              halt();
+          }
+          inline bool request(int n){
+              std::lock_guard lock(guard);
+              if(!n){halt();return true;}
+              auto now=esp_timer_get_time();
+              if(!ready || !online || cmd || now<allow || gpio_get_level(GPIO_NUM_47)) return false;
+              start=now;
+              cmd=n;
+              return true;
+          }
+          inline void tick(void*){
+              std::lock_guard lock(guard);
+              if(!cmd) return;
+              auto t=esp_timer_get_time()-start;
+              if(!online || gpio_get_level(GPIO_NUM_47) || t>=(cmd==5?350000:180000)){
+                  halt();return;
+              }
+              // A1 A2 B1 B2, bit zero first. Dance uses one wheel at a time.
+              constexpr int mask[]={0,5,10,4,1};
+              drive(cmd==5 ? (t<110000?4:t<240000?0:1) : mask[cmd]);
+          }
+          inline void init(){
+              for(auto p:pins){
+                  ESP_ERROR_CHECK(gpio_reset_pin(p));
+                  ESP_ERROR_CHECK(gpio_set_level(p,0));
+                  ESP_ERROR_CHECK(gpio_set_direction(p,GPIO_MODE_OUTPUT));
+              }
+              esp_timer_create_args_t args={};
+              args.callback=tick;
+              args.name="meo_motor";
+              static esp_timer_handle_t timer=nullptr;
+              ESP_ERROR_CHECK(esp_timer_create(&args,&timer));
+              ESP_ERROR_CHECK(esp_timer_start_periodic(timer,10000));
+              std::lock_guard lock(guard);
+              ready=true;
+          }
+          }
+          END_FILE
+          cat > patch.py <<'END_FILE'
+          from pathlib import Path
+          import shutil
+          src=Path(__file__).resolve().parent
+          d=Path('main/display')
+          h=d/'oled_display.h'
+          c=d/'oled_display.cc'
+          app=Path('main/application.cc')
+          def change(s,a,b):
+              if s.count(a)!=1: raise ValueError("Wrong source version or already patched: "+a)
+              return s.replace(a,b)
+          header=change(h.read_text(),'class OledDisplay :','namespace meo { struct Face; }\nclass OledDisplay :')
+          header=change(header,'private:', 'private:\n    meo::Face* cat_ = nullptr;')
+          body='#include "meo.h"\n'+c.read_text()
+          for anchor,wide in [('    content_right_ = lv_obj_create(content_);','true'),('    /* Right side */','false')]:
+              body=change(body,anchor,'    cat_ = meo::attach(emotion_label_, '+wide+');\n'+anchor)
+          body=change(body,'bool OledDisplay::SetEmotion(const char* emotion) {','''bool OledDisplay::SetEmotion(const char* emotion) {
+              {
+                  DisplayLockGuard guard(this);
+                  if (cat_) {
+                      cat_->expression = meo::lookup(emotion);
+                      lv_obj_invalidate(cat_->obj);
+                      return true;
+                  }
+              }''')
+          start=body.index('void OledDisplay::SetChatMessage')
+          end=body.index('void OledDisplay::SetupUI_128x64')
+          part=body[start:end].replace('std::string content_str = content;', 'std::string content_str = content ? content : "";')
+          part=part.replace('lv_obj_add_flag(content_right_, LV_OBJ_FLAG_HIDDEN);','lv_obj_add_flag(content_right_, LV_OBJ_FLAG_HIDDEN);\n        meo::resize(cat_,true);')
+          part=change(part,'lv_obj_remove_flag(content_right_, LV_OBJ_FLAG_HIDDEN);','meo::resize(cat_,false);\n            lv_obj_remove_flag(content_right_, LV_OBJ_FLAG_HIDDEN);')
+          assert part.count('meo::resize')==3
+          body=body[:start]+part+body[end:]
+          s=app.read_text()
+          a='display->SetStatus(Lang::Strings::LISTENING);\n            display->SetEmotion("neutral");'
+          s=change(s,a,a.replace('"neutral"','"meo_listening"'))
+          for f in ['meo.h','pixels.h']: shutil.copyfile(src/f,d/f)
+          h.write_text(header)
+          c.write_text(body)
+          app.write_text(s)
+          shutil.copyfile(src/'motion.h','main/motion.h')
+          b=Path('main/boards/bread-compact-wifi/compact_wifi_board.cc')
+          v='#include "motion.h"\n'+b.read_text()
+          v=change(v,'Button touch_button_;','Button touch_button_;\n    bool meo_hold_=false;')
+          v=change(v,'touch_button_(TOUCH_BUTTON_GPIO),','touch_button_(TOUCH_BUTTON_GPIO, true, 700, 260),')
+          v=v[:v.index('        touch_button_.OnPressDown')]+'''        touch_button_.OnPressDown([](){meorobot::request(0);});
+                  touch_button_.OnClick([this](){
+                      Application::GetInstance().Schedule([this](){GetDisplay()->SetEmotion("happy");});
+                  });
+                  touch_button_.OnDoubleClick([this](){
+                      Application::GetInstance().Schedule([this](){GetDisplay()->SetEmotion("loving");});
+                  });
+                  touch_button_.OnLongPress([this](){
+                      meo_hold_=true;
+                      Application::GetInstance().StartListening();
+                  });
+                  touch_button_.OnPressUp([this](){
+                      if(meo_hold_) Application::GetInstance().StopListening();
+                      meo_hold_=false;
+                  });
+          '''+v[v.index('        volume_up_button_.OnClick'):]
+          v=change(v,'static LampController lamp(LAMP_GPIO);','''static LampController lamp(LAMP_GPIO);
+                  meorobot::init();
+                  const char* names[]={"stop","forward","backward","left","right","dance"};
+                  const char* desc[]={"Stop wheels immediately","Move forward briefly","Move backward briefly",
+                      "Turn left briefly","Turn right briefly","Wiggle once without music"};
+                  for(int i=0;i<6;i++){
+                      McpServer::GetInstance().AddTool(std::string("self.robot.")+names[i],
+                          std::string(desc[i])+". Only on explicit user request. Call once, never repeat automatically.",
+                          PropertyList(),[i](const PropertyList&)->ReturnValue{return meorobot::request(i);});
+                  }''')
+          b.write_text(v)
+          s='#include "motion.h"\n'+s
+          for key,action in [('void Application::HandleNetworkConnectedEvent() {','network(true)'),('void Application::HandleNetworkDisconnectedEvent() {','network(false)'),('protocol_->OnAudioChannelClosed([this, &board]() {','request(0)')]:
+              s=change(s,key,key+'\n    meorobot::'+action+';')
+          app.write_text(s)
+          END_FILE
+          python patch.py
+      - name: Build Vietnamese firmware
+        shell: bash
+        env:
+          SCREEN: ${{ inputs.screen }}
+        run: |
+          set -e
+          source "$IDF_PATH/export.sh"
+          case "$SCREEN" in
+            128x64) variant=bread-compact-wifi-128x64 ;;
+            128x32) variant=bread-compact-wifi ;;
+            *) exit 1 ;;
+          esac
+          python scripts/build.py bread-compact-wifi --name "$variant" --language vi-VN --wake-word wn9l_heygigi_tts3
+          grep -q "^CONFIG_OLED_SSD1306_${SCREEN^^}=y" sdkconfig
+          grep -q '^CONFIG_LANGUAGE_VI_VN=y' sdkconfig
+          grep -q '^CONFIG_SR_WN_WN9L_HEYGIGI_TTS3=y' sdkconfig
+          sha256sum build/merged-binary.bin > build/checksum.txt
+      - uses: actions/upload-artifact@v4
+        with:
+          name: Meo-V2-S3-${{ inputs.screen }}
+          path: |
+            build/merged-binary.bin
+            build/checksum.txt
+          if-no-files-found: error
