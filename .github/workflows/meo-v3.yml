@@ -1,0 +1,363 @@
+name: Meo V3
+on:
+  workflow_dispatch:
+    inputs:
+      screen:
+        description: OLED SSD1306
+        type: choice
+        required: true
+        options:
+          - 128x64
+permissions:
+  contents: read
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    container: espressif/idf:release-v6.1
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          repository: 78/xiaozhi-esp32
+          ref: v2.6.0
+          persist-credentials: false
+      - name: Apply OLED changes
+        shell: bash
+        run: |
+          set -e
+          source "$IDF_PATH/export.sh"
+          cat > meo.h <<'END_FILE'
+          #pragma once
+          #include <lvgl.h>
+          #include <cstring>
+          #include <cstdint>
+          #include <new>
+          #include <initializer_list>
+          namespace meo {
+          #include "pixels.h"
+          struct Face {
+           lv_obj_t *obj;
+           lv_timer_t *timer=nullptr;
+           unsigned expression=0, tick=0;
+           bool speaking=false;
+           Eyes eyes{};
+          };
+          inline unsigned lookup(const char* name){
+           static const char* const keys[][6]={
+           {"neutral","robot_2"},{"happy","smiling","relaxed","cool","confident"},
+           {"laughing","funny","lol"},{"loving","kissy","love","embarrassed"},
+           {"surprised","shocked","scared"},{"sad","disappointed"},{"crying","cry"},
+           {"angry","disgusted"},{"sleepy","sleeping","tired"},{"winking","silly","delicious"},
+           {"confused","thinking","pensive","flushed"},{"meo_listening"}};
+           if(name) for(unsigned i=0;i<12;i++) for(auto key:keys[i]) if(key && !std::strcmp(key,name))return i;
+           return 0;
+          }
+          inline void paint(lv_event_t *ev){
+           auto* f=static_cast<Face*>(lv_event_get_user_data(ev));
+           lv_area_t box;
+           lv_obj_get_coords(f->obj,&box);
+           auto* layer=lv_event_get_layer(ev);
+           lv_draw_rect_dsc_t pen;
+           lv_draw_rect_dsc_init(&pen);
+           pen.bg_opa=LV_OPA_COVER;
+           pen.bg_color=lv_color_white();
+           lv_draw_rect(layer,&pen,&box);
+           pen.bg_color=lv_color_black();
+           f->eyes.draw(f->expression,f->tick,f->speaking);
+           for(int y=0;y<64;++y){
+            int x=0;
+            while(x<128){
+             if(!f->eyes.get(x,y)){++x;continue;}
+             int a=x;
+             while(x<128&&f->eyes.get(x,y))++x;
+             lv_area_t r={box.x1+a,box.y1+y,box.x1+x-1,box.y1+y};
+             lv_draw_rect(layer,&pen,&r);
+            }
+           }
+          }
+          inline Face* attach(lv_obj_t* screen){
+           auto* f=new(std::nothrow) Face{};
+           if(!f)return nullptr;
+           f->obj=lv_obj_create(screen);
+           lv_obj_remove_style_all(f->obj);
+           lv_obj_set_size(f->obj,128,64);
+           lv_obj_center(f->obj);
+           lv_obj_add_flag(f->obj,LV_OBJ_FLAG_HIDDEN);
+           lv_obj_remove_flag(f->obj,LV_OBJ_FLAG_SCROLLABLE);
+           lv_obj_add_event_cb(f->obj,paint,LV_EVENT_DRAW_POST,f);
+           f->tick=1;
+           f->timer=lv_timer_create([](lv_timer_t* tm){
+            auto* face=static_cast<Face*>(lv_timer_get_user_data(tm));
+            if(lv_obj_has_flag(face->obj,LV_OBJ_FLAG_HIDDEN))return;
+            face->tick=(face->tick+1)%150;
+            if(face->speaking||face->expression==6||face->expression==11||
+               face->tick%5==0||face->tick%50==49||face->tick%50==1||
+               face->tick%50==31||face->tick%50==32)lv_obj_invalidate(face->obj);
+           },100,f);
+           lv_obj_add_event_cb(f->obj,[](lv_event_t* ev){
+            auto* face=static_cast<Face*>(lv_event_get_user_data(ev));
+            if(face->timer)lv_timer_delete(face->timer);
+            delete face;
+           },LV_EVENT_DELETE,f);
+           return f;
+          }
+          }
+          END_FILE
+          cat > pixels.h <<'END_FILE'
+          // One bit per pixel, 128 x 64. Bright pixels use the OLED text polarity.
+          struct Eyes {
+           uint8_t buf[64][16];
+           void dot(int x,int y,bool on=true){
+            if(unsigned(x)>=128||unsigned(y)>=64)return;
+            auto &b=buf[y][x>>3]; unsigned bit=1u<<(x&7);
+            if(on)b|=bit;else b&=~bit;
+           }
+           bool get(int x,int y)const{return (buf[y][x>>3]>>(x&7))&1;}
+           void oval(int cx,int cy,int a,int b,bool on=true){
+            for(int y=-b;y<=b;y++)for(int x=-a;x<=a;x++)
+             if(x*x*b*b+y*y*a*a<=a*a*b*b)dot(cx+x,cy+y,on);
+           }
+           void draw(unsigned e,unsigned t,bool speaking){
+            std::memset(buf,0,sizeof buf);
+            const int drift[]={0,0,0,-4,-4,0,0,3,3,0};
+            int dx=drift[(t/5)%10];
+            int dy=speaking? (t%6<3?-2:1) : (t%25<12?0:1);
+            for(int s:{-1,1}){
+             int cx=64+s*31+dx,cy=31+dy;
+             int w=19,h=23,r=14;
+             if(e==4){w=21;h=26;r=20;}
+             if(e==10){h=s<0?13:24;cy+=s<0?6:-2;}
+             if(e==11){w=21;h=24;r=16;}
+             if(e==8){h=5;r=5;cy+=6;}
+             if(e==5||e==6){h=17;cy+=1;}
+             if(e==7)h=19;
+             if(e==3){
+              oval(cx-10,cy-8,12,12);oval(cx+10,cy-8,12,12);
+              for(int y=-8;y<=22;y++)for(int x=-22;x<=22;x++)
+               if((x<0?-x:x)*10<=(22-y)*8)dot(cx+x,cy+y);
+              continue;
+             }
+             if(e==1||e==2||(e==9&&s>0)){
+              for(int x=-21;x<=21;x++){
+               int y=cy-10+x*x/24;
+               oval(cx+x,y,3,e==2?7:4);
+              }
+              if(e==2)for(int i=0;i<3;i++)for(int k=0;k<7;k++)oval(cx-9+i*8+k/2,cy+16-k,1,1);
+              continue;
+             }
+             bool blink=(t%50==0||t%50==31);
+             if(blink){h=2;r=2;}
+             else if(t%50==49||t%50==30){h=(h+1)/2;r=h<r?h:r;}
+             for(int y=-h;y<=h;y++)for(int x=-w;x<=w;x++){
+              int u=(x<0?-x:x)-w+r,v=(y<0?-y:y)-h+r;
+              if(u>0&&v>0&&u*u+v*v>r*r)continue;
+              if(!blink&&e==7&&y< -9-s*x/2)continue;
+              if(!blink&&(e==5||e==6)&&y< -10+s*x/2)continue;
+              dot(cx+x,cy+y);
+             }
+             if(h>=17&&e!=7&&e!=5&&e!=6){
+              oval(cx-7,cy-9,4,5,false);oval(cx+1,cy-4,2,2,false);
+             }
+             if(e==6){
+              int a=cx+s*15,b=cy+20+int(t%6);
+              for(int j=0;j<=5;j++)for(int k=-j/2;k<=j/2;k++)dot(a+k,b-5+j);
+              oval(a,b+1,3,3);
+             }
+             if(e==11)for(int i=0;i<3;i++){
+              int a=cx+s*(25+3*i),b=3+int((t+i*2)%7);
+              for(int j=-b;j<=b;j++)dot(a,cy+j);
+             }
+            }
+           }
+          };
+          END_FILE
+          cat > motion.h <<'END_FILE'
+          #pragma once
+          #include <mutex>
+          #include "driver/gpio.h"
+          #include "esp_timer.h"
+
+          namespace meorobot {
+          inline constexpr gpio_num_t pins[]={GPIO_NUM_9,GPIO_NUM_10,GPIO_NUM_11,GPIO_NUM_12};
+          inline std::mutex guard;
+          inline bool online=false, ready=false;
+          inline int cmd=0, last=0;
+          inline int64_t start=0, allow=0;
+          inline void drive(int mask){
+              if(last==mask) return;
+              for(auto p:pins) gpio_set_level(p,0);
+              for(int i=0;i<4;i++) if(mask&(1<<i)) gpio_set_level(pins[i],1);
+              last=mask;
+          }
+          inline void halt(){
+              drive(0);
+              cmd=0;
+              allow=esp_timer_get_time()+250000;
+          }
+          inline void network(bool up){
+              std::lock_guard lock(guard);
+              online=up;
+              halt();
+          }
+          inline bool request(int n){
+              std::lock_guard lock(guard);
+              if(!n){halt();return true;}
+              auto now=esp_timer_get_time();
+              if(!ready || !online || cmd || now<allow || gpio_get_level(GPIO_NUM_47)) return false;
+              start=now;
+              cmd=n;
+              return true;
+          }
+          inline void tick(void*){
+              std::lock_guard lock(guard);
+              if(!cmd) return;
+              auto t=esp_timer_get_time()-start;
+              if(!online || gpio_get_level(GPIO_NUM_47) || t>=(cmd==5?350000:180000)){
+                  halt();return;
+              }
+              // A1 A2 B1 B2, bit zero first. Dance uses one wheel at a time.
+              constexpr int mask[]={0,5,10,4,1};
+              drive(cmd==5 ? (t<110000?4:t<240000?0:1) : mask[cmd]);
+          }
+          inline void init(){
+              for(auto p:pins){
+                  ESP_ERROR_CHECK(gpio_reset_pin(p));
+                  ESP_ERROR_CHECK(gpio_set_level(p,0));
+                  ESP_ERROR_CHECK(gpio_set_direction(p,GPIO_MODE_OUTPUT));
+              }
+              esp_timer_create_args_t args={};
+              args.callback=tick;
+              args.name="meo_motor";
+              static esp_timer_handle_t timer=nullptr;
+              ESP_ERROR_CHECK(esp_timer_create(&args,&timer));
+              ESP_ERROR_CHECK(esp_timer_start_periodic(timer,10000));
+              std::lock_guard lock(guard);
+              ready=true;
+          }
+          }
+          END_FILE
+          cat > patch.py <<'END_FILE'
+          from pathlib import Path
+          import shutil
+          src=Path(__file__).resolve().parent
+          d=Path('main/display')
+          h=d/'oled_display.h'
+          c=d/'oled_display.cc'
+          app=Path('main/application.cc')
+          def change(s,a,b):
+              if s.count(a)!=1: raise ValueError("Wrong source version or already patched: "+a)
+              return s.replace(a,b)
+          header=change(h.read_text(),'class OledDisplay :','namespace meo { struct Face; }\nclass OledDisplay :')
+          header=change(header,'private:', 'private:\n    meo::Face* cat_ = nullptr;')
+          body='#include "meo.h"\n'+c.read_text()
+          anchor='    low_battery_popup_ = lv_obj_create(screen);'
+          assert anchor in body
+          body=body.replace(anchor,'    cat_ = meo::attach(screen);\n'+anchor,1)
+          anchor='OledDisplay::~OledDisplay() {'
+          body=change(body,anchor,anchor+'\n    if (cat_) { lv_obj_del(cat_->obj); cat_ = nullptr; }')
+          body=change(body,'bool OledDisplay::SetEmotion(const char* emotion) {','''bool OledDisplay::SetEmotion(const char* emotion) {
+              {
+                  DisplayLockGuard guard(this);
+                  if (cat_) {
+                      cat_->expression = meo::lookup(emotion);
+                      lv_obj_invalidate(cat_->obj);
+                      return true;
+                  }
+              }''')
+          start=body.index('void OledDisplay::SetChatMessage')
+          end=body.index('void OledDisplay::SetupUI_128x64')
+          part=body[start:end].replace('std::string content_str = content;', 'std::string content_str = content ? content : "";')
+          anchor='    DisplayLockGuard lock(this);'
+          part=part.replace(anchor,anchor+'''
+              if (cat_ && role) {
+                  if (!std::strcmp(role,"meo_mode")) {
+                      cat_->speaking = content && !std::strcmp(content,"talk");
+                      if (!content || !std::strcmp(content,"off")) {
+                          lv_obj_add_flag(cat_->obj, LV_OBJ_FLAG_HIDDEN);
+                      } else {
+                          if (cat_->speaking && cat_->expression==11) cat_->expression=0;
+                          lv_obj_remove_flag(cat_->obj, LV_OBJ_FLAG_HIDDEN);
+                          lv_obj_invalidate(cat_->obj);
+                      }
+                      return;
+                  }
+                  if (!std::strcmp(role,"assistant") || !std::strcmp(role,"user")) return;
+                  if (!std::strcmp(role,"system") && content && *content)
+                      lv_obj_add_flag(cat_->obj, LV_OBJ_FLAG_HIDDEN);
+              }''',1)
+          assert 'meo_mode' in part
+          body=body[:start]+part+body[end:]
+          s=app.read_text()
+          a='    switch (new_state) {'
+          s=change(s,a,'''    const bool meo_talk = new_state==kDeviceStateSpeaking || new_state==kDeviceStateNotifying;
+              const bool meo_show = new_state==kDeviceStateListening || new_state==kDeviceStateConnecting ||
+                  (new_state==kDeviceStateIdle && last_error_message_.empty());
+              display->SetChatMessage("meo_mode",meo_talk ? "talk" : (meo_show ? "face" : "off"));
+          '''+a)
+          a='display->SetStatus(Lang::Strings::LISTENING);\n            display->SetEmotion("neutral");'
+          s=change(s,a,a.replace('"neutral"','"meo_listening"'))
+          for f in ['meo.h','pixels.h']: shutil.copyfile(src/f,d/f)
+          h.write_text(header)
+          c.write_text(body)
+          app.write_text(s)
+          shutil.copyfile(src/'motion.h','main/motion.h')
+          b=Path('main/boards/bread-compact-wifi/compact_wifi_board.cc')
+          v='#include "motion.h"\n'+b.read_text()
+          v=change(v,'Button touch_button_;','Button touch_button_;\n    bool meo_hold_=false;')
+          v=change(v,'touch_button_(TOUCH_BUTTON_GPIO),','touch_button_(TOUCH_BUTTON_GPIO, true, 700, 260),')
+          v=v[:v.index('        touch_button_.OnPressDown')]+'''        touch_button_.OnPressDown([](){meorobot::request(0);});
+                  touch_button_.OnClick([this](){
+                      Application::GetInstance().Schedule([this](){GetDisplay()->SetEmotion("happy");});
+                  });
+                  touch_button_.OnDoubleClick([this](){
+                      Application::GetInstance().Schedule([this](){GetDisplay()->SetEmotion("loving");});
+                  });
+                  touch_button_.OnLongPress([this](){
+                      meo_hold_=true;
+                      Application::GetInstance().StartListening();
+                  });
+                  touch_button_.OnPressUp([this](){
+                      if(meo_hold_) Application::GetInstance().StopListening();
+                      meo_hold_=false;
+                  });
+          '''+v[v.index('        volume_up_button_.OnClick'):]
+          v=change(v,'static LampController lamp(LAMP_GPIO);','''static LampController lamp(LAMP_GPIO);
+                  meorobot::init();
+                  const char* names[]={"stop","forward","backward","left","right","dance"};
+                  const char* desc[]={"Stop wheels immediately","Move forward briefly","Move backward briefly",
+                      "Turn left briefly","Turn right briefly","Wiggle once without music"};
+                  for(int i=0;i<6;i++){
+                      McpServer::GetInstance().AddTool(std::string("self.robot.")+names[i],
+                          std::string(desc[i])+". Only on explicit user request. Call once, never repeat automatically.",
+                          PropertyList(),[i](const PropertyList&)->ReturnValue{return meorobot::request(i);});
+                  }''')
+          b.write_text(v)
+          s='#include "motion.h"\n'+s
+          for key,action in [('void Application::HandleNetworkConnectedEvent() {','network(true)'),('void Application::HandleNetworkDisconnectedEvent() {','network(false)'),('protocol_->OnAudioChannelClosed([this, &board]() {','request(0)')]:
+              s=change(s,key,key+'\n    meorobot::'+action+';')
+          app.write_text(s)
+          END_FILE
+          python patch.py
+      - name: Build Vietnamese firmware
+        shell: bash
+        env:
+          SCREEN: ${{ inputs.screen }}
+        run: |
+          set -e
+          source "$IDF_PATH/export.sh"
+          case "$SCREEN" in
+            128x64) variant=bread-compact-wifi-128x64 ;;
+            128x32) variant=bread-compact-wifi ;;
+            *) exit 1 ;;
+          esac
+          python scripts/build.py bread-compact-wifi --name "$variant" --language vi-VN --wake-word wn9l_heygigi_tts3
+          grep -q "^CONFIG_OLED_SSD1306_${SCREEN^^}=y" sdkconfig
+          grep -q '^CONFIG_LANGUAGE_VI_VN=y' sdkconfig
+          grep -q '^CONFIG_SR_WN_WN9L_HEYGIGI_TTS3=y' sdkconfig
+          sha256sum build/merged-binary.bin > build/checksum.txt
+      - uses: actions/upload-artifact@v4
+        with:
+          name: Meo-V3-S3-${{ inputs.screen }}
+          path: |
+            build/merged-binary.bin
+            build/checksum.txt
+          if-no-files-found: error
